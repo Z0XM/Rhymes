@@ -4,7 +4,7 @@ import Navigation from "@/components/navigation";
 
 export const metadata: Metadata = {
   title: "Rhymes",
-  description: "A collection of beautiful rhymes and poetry",
+  description: "Mostly I write code, sometimes I write bakbak",
 };
 
 export default function RootLayout({
