@@ -8,6 +8,7 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  schemas  = ["rhymes"]
 }
 
 enum RhymeStatus {
@@ -19,6 +20,7 @@ enum RhymeStatus {
   Scrapped
 
   @@map("rhyme_status")
+  @@schema("rhymes")
 }
 
 model Rhyme {
@@ -42,6 +44,7 @@ model Rhyme {
   @@index([languageId])
   @@index([phaseId])
   @@map("rhymes")
+  @@schema("rhymes")
 }
 
 model Language {
@@ -50,6 +53,7 @@ model Language {
   rhymes Rhyme[]
 
   @@map("languages")
+  @@schema("rhymes")
 }
 
 model Phase {
@@ -58,6 +62,7 @@ model Phase {
   rhymes Rhyme[]
 
   @@map("phases")
+  @@schema("rhymes")
 }
 
 model Tag {
@@ -66,6 +71,7 @@ model Tag {
   rhymes RhymeTag[]
 
   @@map("tags")
+  @@schema("rhymes")
 }
 
 model RhymeTag {
@@ -77,5 +83,6 @@ model RhymeTag {
   @@id([rhymeId, tagId])
   @@index([tagId])
   @@map("rhyme_tags")
+  @@schema("rhymes")
 }
 
