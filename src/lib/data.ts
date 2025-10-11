@@ -112,7 +112,7 @@ export async function getPaginatedRhymes(params: PaginationParams): Promise<Pagi
   // Build orderBy
   let orderBy: any = { id: 'asc' };
   
-  if (sortBy === 'thoughtOn') {
+  if (sortBy === 'thought_on' || sortBy === 'thoughtOn') {
     orderBy = { thoughtOn: order };
   } else if (sortBy === 'rating') {
     orderBy = { rating: order };
