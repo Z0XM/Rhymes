@@ -1,44 +1,206 @@
-import { Rhyme } from './types';
-import rhymesData from '../../public/rhymes.json';
+import { RhymeStatus } from '@prisma/client';
+import { prisma } from './db';
+import { Rhyme, Language, Phase, Tag } from './types';
 
-export const rhymes: Rhyme[] = rhymesData as Rhyme[];
+// Helper function to convert Prisma Rhyme to our Rhyme interface
+function convertToRhyme(rhyme: any): Rhyme {
+  return {
+    id: rhyme.id,
+    title: rhyme.title,
+    content: rhyme.content,
+    status: rhyme.status,
+    thought_on: rhyme.thoughtOn ? rhyme.thoughtOn.toISOString().split('T')[0] : null,
+    language: rhyme.language?.name || '',
+    languageId: rhyme.languageId,
+    rating: rhyme.rating,
+    phase: rhyme.phase?.name || '',
+    phaseId: rhyme.phaseId,
+    tags: rhyme.tags?.map((rt: any) => rt.tag.name) || [],
+  };
+}
 
-export function getFilteredRhymes(filter: 'recent' | 'rated', limit?: number): Rhyme[] {
-  let filtered = [...rhymes];
+// Standard include for rhyme queries
+const rhymeInclude = {
+  language: true,
+  phase: true,
+  tags: {
+    include: {
+      tag: true,
+    },
+  },
+};
+
+export interface PaginationParams {
+  page?: number;
+  limit?: number;
+  sortBy?: string;
+  order?: 'asc' | 'desc';
+  search?: string;
+  status?: string;
+  language?: string;
+  phase?: string;
+  tags?: string[];
+}
+
+export interface PaginatedResult<T> {
+  data: T[];
+  total: number;
+  page: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+export async function getRhymes(): Promise<Rhyme[]> {
+  const rhymes = await prisma.rhyme.findMany({
+    include: rhymeInclude,
+    orderBy: { id: 'asc' },
+  });
+  return rhymes.map(convertToRhyme);
+}
+
+export async function getPaginatedRhymes(params: PaginationParams): Promise<PaginatedResult<Rhyme>> {
+  const {
+    page = 1,
+    limit = 20,
+    sortBy = 'thoughtOn',
+    order = 'desc',
+    search,
+    status,
+    language,
+    phase,
+    tags,
+  } = params;
+
+  const skip = (page - 1) * limit;
+
+  // Build where clause
+  const where: any = {};
+
+  if (search) {
+    where.OR = [
+      { title: { contains: search, mode: 'insensitive' } },
+      { content: { contains: search, mode: 'insensitive' } },
+    ];
+  }
+
+  if (status) {
+    where.status = status;
+  }
+
+  if (language) {
+    where.language = {
+      name: language,
+    };
+  }
+
+  if (phase) {
+    where.phase = {
+      name: phase,
+    };
+  }
+
+  if (tags && tags.length > 0) {
+    where.tags = {
+      some: {
+        tag: {
+          name: { in: tags },
+        },
+      },
+    };
+  }
+
+  // Build orderBy
+  let orderBy: any = { id: 'asc' };
+  
+  if (sortBy === 'thoughtOn') {
+    orderBy = { thoughtOn: order };
+  } else if (sortBy === 'rating') {
+    orderBy = { rating: order };
+  } else if (sortBy === 'title') {
+    orderBy = { title: order };
+  } else if (sortBy === 'status') {
+    orderBy = { status: order };
+  } else if (sortBy === 'language') {
+    orderBy = { language: { name: order } };
+  } else if (sortBy === 'phase') {
+    orderBy = { phase: { name: order } };
+  }
+
+  // Execute queries in parallel
+  const [rhymes, total] = await Promise.all([
+    prisma.rhyme.findMany({
+      where,
+      include: rhymeInclude,
+      orderBy,
+      skip,
+      take: limit,
+    }),
+    prisma.rhyme.count({ where }),
+  ]);
+
+  const totalPages = Math.ceil(total / limit);
+
+  return {
+    data: rhymes.map(convertToRhyme),
+    total,
+    page,
+    totalPages,
+    hasMore: page < totalPages,
+  };
+}
+
+export async function getFilteredRhymes(filter: 'recent' | 'rated', limit?: number): Promise<Rhyme[]> {
+  let rhymes;
   
   if (filter === 'recent') {
-    filtered = filtered
-      .filter(rhyme => rhyme.thought_on)
-      .sort((a, b) => {
-        if (!a.thought_on || !b.thought_on) return 0;
-        return new Date(b.thought_on).getTime() - new Date(a.thought_on).getTime();
-      });
+    rhymes = await prisma.rhyme.findMany({
+      where: {
+        thoughtOn: { not: null },
+      },
+      include: rhymeInclude,
+      orderBy: { thoughtOn: 'desc' },
+      take: limit,
+    });
   } else if (filter === 'rated') {
-    filtered = filtered
-      .sort((a, b) => b.rating - a.rating);
+    rhymes = await prisma.rhyme.findMany({
+      include: rhymeInclude,
+      orderBy: { rating: 'desc' },
+      take: limit,
+    });
+  } else {
+    rhymes = await prisma.rhyme.findMany({
+      include: rhymeInclude,
+      take: limit,
+    });
   }
   
-  return limit ? filtered.slice(0, limit) : filtered;
+  return rhymes.map(convertToRhyme);
 }
 
-export function getRhymeById(id: string): Rhyme | undefined {
-  const index = parseInt(id, 10);
-  return rhymes[index];
+export async function getRhymeById(id: string | number): Promise<Rhyme | null> {
+  const numericId = typeof id === 'string' ? parseInt(id, 10) : id;
+  const rhyme = await prisma.rhyme.findUnique({
+    where: { id: numericId },
+    include: rhymeInclude,
+  });
+  return rhyme ? convertToRhyme(rhyme) : null;
 }
 
-export function getRhymeIndexById(id: string): number {
-  return parseInt(id, 10);
-}
-
-export function searchRhymes(query: string): Rhyme[] {
+export async function searchRhymes(query: string): Promise<Rhyme[]> {
   const lowercaseQuery = query.toLowerCase();
-  return rhymes.filter(rhyme => 
+  const rhymes = await prisma.rhyme.findMany({
+    include: rhymeInclude,
+  });
+  
+  const filtered = rhymes.filter(rhyme => 
     rhyme.title.toLowerCase().includes(lowercaseQuery) ||
     rhyme.content.toLowerCase().includes(lowercaseQuery) ||
-    rhyme.tags.some(tag => tag.toLowerCase().includes(lowercaseQuery)) ||
-    rhyme.language.toLowerCase().includes(lowercaseQuery) ||
-    rhyme.phase.toLowerCase().includes(lowercaseQuery)
+    rhyme.tags.some((rt: any) => rt.tag.name.toLowerCase().includes(lowercaseQuery)) ||
+    rhyme.language?.name.toLowerCase().includes(lowercaseQuery) ||
+    rhyme.phase?.name.toLowerCase().includes(lowercaseQuery)
   );
+  
+  return filtered.map(convertToRhyme);
 }
 
 export function sortRhymes(rhymes: Rhyme[], field: string, order: 'asc' | 'desc'): Rhyme[] {
@@ -63,3 +225,180 @@ export function sortRhymes(rhymes: Rhyme[], field: string, order: 'asc' | 'desc'
     }
   });
 }
+
+// Helper function to get or create a language
+async function getOrCreateLanguage(name: string): Promise<number> {
+  const language = await prisma.language.upsert({
+    where: { name },
+    update: {},
+    create: { name },
+  });
+  return language.id;
+}
+
+// Helper function to get or create a phase
+async function getOrCreatePhase(name: string): Promise<number> {
+  const phase = await prisma.phase.upsert({
+    where: { name },
+    update: {},
+    create: { name },
+  });
+  return phase.id;
+}
+
+// Helper function to get or create tags
+async function getOrCreateTags(tagNames: string[]): Promise<number[]> {
+  const tagIds: number[] = [];
+  for (const name of tagNames) {
+    const tag = await prisma.tag.upsert({
+      where: { name },
+      update: {},
+      create: { name },
+    });
+    tagIds.push(tag.id);
+  }
+  return tagIds;
+}
+
+export async function updateRhyme(
+  id: number,
+  data: {
+    title?: string;
+    content?: string;
+    status?: string;
+    thoughtOn?: Date | null;
+    language?: string;
+    rating?: number;
+    phase?: string;
+    tags?: string[];
+  }
+): Promise<Rhyme> {
+  // Prepare update data
+  const updateData: any = {};
+  
+  if (data.title !== undefined) updateData.title = data.title;
+  if (data.content !== undefined) updateData.content = data.content;
+  if (data.status !== undefined) updateData.status = data.status;
+  if (data.thoughtOn !== undefined) updateData.thoughtOn = data.thoughtOn;
+  if (data.rating !== undefined) updateData.rating = data.rating;
+  
+  // Handle language
+  if (data.language !== undefined) {
+    updateData.languageId = await getOrCreateLanguage(data.language);
+  }
+  
+  // Handle phase
+  if (data.phase !== undefined) {
+    updateData.phaseId = await getOrCreatePhase(data.phase);
+  }
+  
+  // Update rhyme
+  const updated = await prisma.rhyme.update({
+    where: { id },
+    data: updateData,
+    include: rhymeInclude,
+  });
+  
+  // Handle tags if provided
+  if (data.tags !== undefined) {
+    // Remove existing tag relations
+    await prisma.rhymeTag.deleteMany({
+      where: { rhymeId: id },
+    });
+    
+    // Create new tag relations
+    if (data.tags.length > 0) {
+      const tagIds = await getOrCreateTags(data.tags);
+      await prisma.rhymeTag.createMany({
+        data: tagIds.map(tagId => ({
+          rhymeId: id,
+          tagId,
+        })),
+      });
+    }
+    
+    // Fetch updated rhyme with tags
+    const updatedWithTags = await prisma.rhyme.findUnique({
+      where: { id },
+      include: rhymeInclude,
+    });
+    
+    return convertToRhyme(updatedWithTags);
+  }
+  
+  return convertToRhyme(updated);
+}
+
+export async function createRhyme(data: {
+  title?: string;
+  content: string;
+  status?: RhymeStatus;
+  thoughtOn?: Date | null;
+  language?: string;
+  rating?: number;
+  phase?: string;
+  tags?: string[];
+}): Promise<Rhyme> {
+  // Get or create language and phase
+  const languageId = await getOrCreateLanguage(data.language || 'English');
+  const phaseId = await getOrCreatePhase(data.phase || 'New');
+  
+  // Create rhyme
+  const rhyme = await prisma.rhyme.create({
+    data: {
+      title: data.title || '',
+      content: data.content,
+      status: data.status || RhymeStatus.Idea,
+      thoughtOn: data.thoughtOn,
+      languageId,
+      rating: data.rating || 0,
+      phaseId,
+    },
+    include: rhymeInclude,
+  });
+  
+  // Handle tags
+  if (data.tags && data.tags.length > 0) {
+    const tagIds = await getOrCreateTags(data.tags);
+    await prisma.rhymeTag.createMany({
+      data: tagIds.map(tagId => ({
+        rhymeId: rhyme.id,
+        tagId,
+      })),
+    });
+    
+    // Fetch rhyme with tags
+    const rhymeWithTags = await prisma.rhyme.findUnique({
+      where: { id: rhyme.id },
+      include: rhymeInclude,
+    });
+    
+    return convertToRhyme(rhymeWithTags!);
+  }
+  
+  return convertToRhyme(rhyme);
+}
+
+// Get all languages
+export async function getLanguages(): Promise<Language[]> {
+  return await prisma.language.findMany({
+    orderBy: { name: 'asc' },
+  });
+}
+
+// Get all phases
+export async function getPhases(): Promise<Phase[]> {
+  return await prisma.phase.findMany({
+    orderBy: { name: 'asc' },
+  });
+}
+
+// Get all tags
+export async function getTags(): Promise<Tag[]> {
+  return await prisma.tag.findMany({
+    orderBy: { name: 'asc' },
+  });
+}
+
+// Re-export client-safe functions
+export { sortRhymes as sortRhymesClient } from './client-utils';

@@ -1,0 +1,80 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RhymeStatus {
+  Idea
+  InProgress
+  Done
+  Instagram
+  YouTube
+  Scrapped
+
+  @@map("rhyme_status")
+}
+
+model Rhyme {
+  id         Int         @id @default(autoincrement())
+  title      String      @default("")
+  content    String
+  status     RhymeStatus @default(Idea)
+  thoughtOn  DateTime?   @map("thought_on") @db.Date
+  languageId Int         @map("language_id")
+  language   Language    @relation(fields: [languageId], references: [id])
+  rating     Float       @default(0)
+  phaseId    Int         @map("phase_id")
+  phase      Phase       @relation(fields: [phaseId], references: [id])
+  tags       RhymeTag[]
+  createdAt  DateTime    @default(now()) @map("created_at")
+  updatedAt  DateTime    @updatedAt @map("updated_at")
+
+  @@index([thoughtOn(sort: Desc)])
+  @@index([rating(sort: Desc)])
+  @@index([status])
+  @@index([languageId])
+  @@index([phaseId])
+  @@map("rhymes")
+}
+
+model Language {
+  id     Int      @id @default(autoincrement())
+  name   String   @unique
+  rhymes Rhyme[]
+
+  @@map("languages")
+}
+
+model Phase {
+  id     Int      @id @default(autoincrement())
+  name   String   @unique
+  rhymes Rhyme[]
+
+  @@map("phases")
+}
+
+model Tag {
+  id     Int        @id @default(autoincrement())
+  name   String     @unique
+  rhymes RhymeTag[]
+
+  @@map("tags")
+}
+
+model RhymeTag {
+  rhymeId Int   @map("rhyme_id")
+  tagId   Int   @map("tag_id")
+  rhyme   Rhyme @relation(fields: [rhymeId], references: [id], onDelete: Cascade)
+  tag     Tag   @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([rhymeId, tagId])
+  @@map("rhyme_tags")
+}
+
