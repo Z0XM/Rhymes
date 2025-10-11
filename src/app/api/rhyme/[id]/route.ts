@@ -46,10 +46,17 @@ export async function PATCH(
 
     const updatedRhyme = await updateRhyme(numericId, updateData);
 
-    return NextResponse.json({
-      success: true,
-      rhyme: updatedRhyme,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        rhyme: updatedRhyme,
+      },
+      {
+        headers: {
+          'Cache-Control': 'no-store', // Don't cache mutations
+        },
+      }
+    );
   } catch (error) {
     console.error('Update rhyme error:', error);
     return NextResponse.json(

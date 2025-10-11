@@ -156,16 +156,22 @@ export async function getFilteredRhymes(filter: 'recent' | 'rated', limit?: numb
     rhymes = await prisma.rhyme.findMany({
       where: {
         thoughtOn: { not: null },
+        status: {
+          notIn: [RhymeStatus.Idea, RhymeStatus.Scrapped, RhymeStatus.InProgress],
+        },
       },
       include: rhymeInclude,
       orderBy: { thoughtOn: 'desc' },
       take: limit,
     });
   } else if (filter === 'rated') {
+    // Get all rhymes with rating = 10
     rhymes = await prisma.rhyme.findMany({
+      where: {
+        rating: 10,
+      },
       include: rhymeInclude,
-      orderBy: { rating: 'desc' },
-      take: limit,
+      orderBy: { thoughtOn: 'desc' }, // Order by date for consistency
     });
   } else {
     rhymes = await prisma.rhyme.findMany({
@@ -246,18 +252,21 @@ async function getOrCreatePhase(name: string): Promise<number> {
   return phase.id;
 }
 
-// Helper function to get or create tags
+// Helper function to get or create tags (optimized for batch operations)
 async function getOrCreateTags(tagNames: string[]): Promise<number[]> {
-  const tagIds: number[] = [];
-  for (const name of tagNames) {
-    const tag = await prisma.tag.upsert({
+  if (tagNames.length === 0) return [];
+  
+  // Batch upsert all tags in parallel
+  const tagPromises = tagNames.map(name =>
+    prisma.tag.upsert({
       where: { name },
       update: {},
       create: { name },
-    });
-    tagIds.push(tag.id);
-  }
-  return tagIds;
+    })
+  );
+  
+  const tags = await Promise.all(tagPromises);
+  return tags.map(tag => tag.id);
 }
 
 export async function updateRhyme(
@@ -282,49 +291,73 @@ export async function updateRhyme(
   if (data.thoughtOn !== undefined) updateData.thoughtOn = data.thoughtOn;
   if (data.rating !== undefined) updateData.rating = data.rating;
   
-  // Handle language
+  // Parallel execution of language and phase lookups
+  const parallelTasks: Promise<any>[] = [];
+  
   if (data.language !== undefined) {
-    updateData.languageId = await getOrCreateLanguage(data.language);
+    parallelTasks.push(
+      getOrCreateLanguage(data.language).then(id => {
+        updateData.languageId = id;
+      })
+    );
   }
   
-  // Handle phase
   if (data.phase !== undefined) {
-    updateData.phaseId = await getOrCreatePhase(data.phase);
+    parallelTasks.push(
+      getOrCreatePhase(data.phase).then(id => {
+        updateData.phaseId = id;
+      })
+    );
   }
   
-  // Update rhyme
+  // Wait for parallel operations
+  if (parallelTasks.length > 0) {
+    await Promise.all(parallelTasks);
+  }
+  
+  // Handle tags if provided - batch operations with transaction
+  if (data.tags !== undefined) {
+    // Get or create tags first
+    const tagIds = await getOrCreateTags(data.tags);
+    
+    // Use transaction for atomic updates
+    const updated = await prisma.$transaction(async (tx) => {
+      // Update rhyme
+      await tx.rhyme.update({
+        where: { id },
+        data: updateData,
+      });
+      
+      // Update tag relations atomically
+      await tx.rhymeTag.deleteMany({
+        where: { rhymeId: id },
+      });
+      
+      if (tagIds.length > 0) {
+        await tx.rhymeTag.createMany({
+          data: tagIds.map(tagId => ({
+            rhymeId: id,
+            tagId,
+          })),
+        });
+      }
+      
+      // Fetch updated rhyme with all relations
+      return await tx.rhyme.findUnique({
+        where: { id },
+        include: rhymeInclude,
+      });
+    });
+    
+    return convertToRhyme(updated);
+  }
+  
+  // Update rhyme without tags
   const updated = await prisma.rhyme.update({
     where: { id },
     data: updateData,
     include: rhymeInclude,
   });
-  
-  // Handle tags if provided
-  if (data.tags !== undefined) {
-    // Remove existing tag relations
-    await prisma.rhymeTag.deleteMany({
-      where: { rhymeId: id },
-    });
-    
-    // Create new tag relations
-    if (data.tags.length > 0) {
-      const tagIds = await getOrCreateTags(data.tags);
-      await prisma.rhymeTag.createMany({
-        data: tagIds.map(tagId => ({
-          rhymeId: id,
-          tagId,
-        })),
-      });
-    }
-    
-    // Fetch updated rhyme with tags
-    const updatedWithTags = await prisma.rhyme.findUnique({
-      where: { id },
-      include: rhymeInclude,
-    });
-    
-    return convertToRhyme(updatedWithTags);
-  }
   
   return convertToRhyme(updated);
 }
@@ -339,9 +372,12 @@ export async function createRhyme(data: {
   phase?: string;
   tags?: string[];
 }): Promise<Rhyme> {
-  // Get or create language and phase
-  const languageId = await getOrCreateLanguage(data.language || 'English');
-  const phaseId = await getOrCreatePhase(data.phase || 'New');
+  // Parallel execution: get/create language, phase, and tags
+  const [languageId, phaseId, tagIds] = await Promise.all([
+    getOrCreateLanguage(data.language || 'English'),
+    getOrCreatePhase(data.phase || 'New'),
+    data.tags && data.tags.length > 0 ? getOrCreateTags(data.tags) : Promise.resolve([]),
+  ]);
   
   // Create rhyme
   const rhyme = await prisma.rhyme.create({
@@ -357,9 +393,8 @@ export async function createRhyme(data: {
     include: rhymeInclude,
   });
   
-  // Handle tags
-  if (data.tags && data.tags.length > 0) {
-    const tagIds = await getOrCreateTags(data.tags);
+  // Handle tags if any
+  if (tagIds.length > 0) {
     await prisma.rhymeTag.createMany({
       data: tagIds.map(tagId => ({
         rhymeId: rhyme.id,
